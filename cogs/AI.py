@@ -1,10 +1,8 @@
 import discord
 from discord.ext import commands
+from discord import app_commands
 import re
 from urllib import parse, request
-import os
-#os.system("python -m pip install \"pymongo[srv]\"")
-from pymongo import MongoClient
 from time import sleep
 import asyncio
 from yt_dlp import YoutubeDL
@@ -16,12 +14,9 @@ class AI_cog(commands.Cog):
     def __init__(self, client):
         self.client = client
 
-        self.mongo_uri = creds.MONGODB_URI
-        self.clientDB = MongoClient(self.mongo_uri, connect=False)
-        self.db = self.clientDB["lumi_openai"]
-        self.collectionChannels = self.db["channels_lumi"]
-        self.collectionChats = self.db["chats_lumi"]
         self.resCounting = 0
+
+        self.tempChat = {}
 
         self.countTrain = 2
 
@@ -54,13 +49,10 @@ class AI_cog(commands.Cog):
 
                 resBot = f"{new} en youtube:\nhttps://www.youtube.com/watch?v={search_results[0]}" if len(search_results[0]) > 0 else "No encontre nada"
             else:
-                findChannel = self.collectionChats.find_one({"channel": msg.channel.id})
                 
-                if not findChannel:
-                    self.collectionChats.insert_one({"channel": msg.channel.id, "messages": [
-                        {"role": "system", "content": str(open("data/lumi_personality.txt").read())}
-                        ]})
-                
+                if not msg.channel.id in self.tempChat:
+                    self.tempChat[msg.channel.id] = [{"role": "system", "content": str(open("data/lumi_personality.txt").read())}]
+
                 if self.initialTime == 0:
                     self.initialTime = time.time()
 
@@ -70,36 +62,44 @@ class AI_cog(commands.Cog):
                 if self.resCounting >= 60 and time.time() - self.initialTime <= 60:
                     return "Espera un momento"
 
-                findChannel = self.collectionChats.find_one({"channel": msg.channel.id})
+                self.tempChat[msg.channel.id].append({"role": "user", "content": f"Mi nombre es {msg.user.name.lower().replace('nothing♯', 'musi').replace('nothing♯', 'musi')}, {arguments}"})
 
-                messages = findChannel["messages"]
-                messages.append({"role": "user", "content": arguments})
+                res = gpt3_completion(self.tempChat[msg.channel.id])
 
-                res = gpt3_completion(messages)
-                if re.search("\n", res):
-                    resBot = [res]
-                    """ resSplit = res.split("\n")
+                if len(res) >= 2000:
+                    resSplit = res.split(" ")
+                    division = 0
+                    for i in range(5):
+                        if len(res) / (i+1) < 2000:
+                            division = i+1
+                            break
 
-                    for resMessage in resSplit:
-                        if resMessage != "":
-                            resBot.append(resMessage) """
+                    parts = len(res) / division
+                    cacheSplit = []
+                    characters = 0
+                    for item in resSplit:
+                        characters += len(item)
+                        cacheSplit.append(item)
+                        
+                        if characters >= parts:
+                            resBot.append(" ".join(cacheSplit))
+                            cacheSplit = []
+                            characters = 0
+                    resBot.append(" ".join(cacheSplit))
+
                 else:
                     resBot = [res]
+                    
                 self.resCounting += 1
 
-                messages.append({"role": "assistant", "content": res})
-                if len(messages) >= 20:
-                    messages.pop(1)
-                    messages.pop(1)
-
-                self.collectionChats.find_one_and_update({"channel": msg.channel.id}, {"$set": {"messages": messages}})
-                
-            #resBot = resBot.replace("{server_owner}", f"{f'<@!{msg.guild.owner_id}>' if msg.guild else 'nadie'}")
-
+                self.tempChat[msg.channel.id].append({"role": "assistant", "content": res})
+                if len(self.tempChat[msg.channel.id]) >= 20:
+                    self.tempChat[msg.channel.id].pop(1)
+                    self.tempChat[msg.channel.id].pop(1)
             return resBot
         except Exception as err:
             print(err)
-            return ["tuve un error"]
+            return ["tuve un error", f"```{err}```"]
 
     async def functions(self, msg, arguments):
         try:
@@ -134,7 +134,7 @@ class AI_cog(commands.Cog):
                 else: 
                     await msg.send("No se está reproduciendo música")
                 resState = True
-            elif re.search("sigue reproduciendo", arguments) or re.search("resume", arguments):
+            elif re.search("sigue reproduciendo", arguments):
                 if msg.guild.voice_client.is_paused():
                     msg.guild.voice_client.resume()
                 else: 
@@ -307,29 +307,96 @@ class AI_cog(commands.Cog):
         if message.author.bot:
             return
         if str(message.channel.type) == "private":
+            messageRes = await message.channel.send("Pensando...")
             res = self.response(message, message.content)
-            for messageRes in res:
-                await message.channel.send(messageRes)
-        if self.collectionChannels.find_one({"channel": message.channel.id}) and not message.content.startswith("l!") and not message.content.startswith("#"):
+            first = True
+            for msg in res:
+                if first:
+                    first = False
+                    await messageRes.edit(content=msg)
+                    continue
+                await message.content.send(msg)
+                sleep(0.5)
+        if re.search("lumi", message.channel.name) and not message.content.startswith("l!") and not message.content.startswith("#"):
             resFunctions = await self.functions(message, message.content)
             if resFunctions:
                 return
+            messageRes = await message.channel.send("Pensando...")
             res = self.response(message, message.content)
-            for messageRes in res:
-                await message.channel.send(messageRes)
-        #await self.client.process_commands(message)
-
-    """ @commands.command()
-    async def music(self, ctx, *args):
+            first = True
+            for msg in res:
+                if first:
+                    first = False
+                    await messageRes.edit(content=msg)
+                    continue
+                await message.content.send(msg)
+                sleep(0.5)
+                
+    @app_commands.command(name="chat", description="Habla conmigo!!")
+    @app_commands.describe(mensaje="¿Cuál es tu mensaje?")
+    async def chatInteraction(self, interaction: discord.Interaction, mensaje: str) -> None:
         try:
-            voice_channel = ctx.author.voice.channel
-            if voice_channel != None:
-                await voice_channel.connect()
-                ctx.guild.voice_client.play(discord.FFmpegPCMAudio(executable="E:/Windows/src/ffmpeg/bin/ffmpeg.exe", source="music.wav"))
-                await ctx.send("reproduciendo...")
+            await interaction.response.defer()
+
+            print(interaction)
+
+            res = self.response(interaction, mensaje)
+            first = True
+            for message in res:
+                if first:
+                    first = False
+                    await interaction.followup.send(message)
+                    continue
+                await interaction.channel.send(message)
+                sleep(0.5)
+            
         except Exception as err:
             print(err)
-    """
+
+    @commands.command()
+    async def uwu(self, ctx, *args):
+        try:
+            data = [{"role": "user", "content": "Crea solo el texto de un aviso para recordarle a una persona llamada ukurito que tiene que hacer el mod de un juego"}]
+            res = gpt3_completion(data, tokens=100)
+            channel = await self.client.fetch_channel(859632832023363607)
+            await channel.send(f"{res}\n\n<@!399714444999131147>")
+        except Exception as err:
+            print(err)
+   
+
+    @commands.command()
+    async def metal(self, ctx, *args):
+        try:
+            voice_channel = ctx.author.voice
+            if voice_channel is None:
+                await ctx.send("No estás en ningún canal de voz")
+                return
+                
+            if ctx.guild.voice_client is None:
+                await voice_channel.channel.connect()
+
+            if ctx.guild.voice_client.channel != ctx.author.voice.channel:
+                await ctx.guild.voice_client.move_to(voice_channel.channel)
+
+            arguments = " ".join(args)
+
+            if len(arguments) == 0:
+                if ctx.guild.voice_client.is_playing():
+                    ctx.guild.voice_client.stop()
+                ctx.guild.voice_client.play(discord.FFmpegPCMAudio(executable="E:/Windows/src/ffmpeg/bin/ffmpeg.exe", source="assets/metal_sound2.mp3"))
+                await ctx.send("Ok...")
+
+            else:
+                await ctx.send("Ok...")
+                for i in range(int(arguments)):
+                    if ctx.guild.voice_client.is_playing():
+                        ctx.guild.voice_client.stop()
+                    ctx.guild.voice_client.play(discord.FFmpegPCMAudio(executable="E:/Windows/src/ffmpeg/bin/ffmpeg.exe", source="assets/metal_sound2.mp3"))
+                    sleep(0.2)
+
+        except Exception as err:
+            print(err)
+   
     @commands.command()
     async def channel(self, ctx, *args):
         channel = self.collectionChannels.find_one({"channel": ctx.channel.id})
@@ -346,10 +413,17 @@ class AI_cog(commands.Cog):
         resFunctions = await self.functions(ctx, arguments)
         if resFunctions:
             return
-        res = self.response(ctx, arguments)
         
+        messageRes = await ctx.send("Pensando...")
+        res = self.response(ctx, arguments)
+        first = True
         for message in res:
+            if first:
+                first = False
+                await messageRes.edit(content=message)
+                continue
             await ctx.send(message)
+            sleep(0.5)
 
     def search_yt(self, item):
 
