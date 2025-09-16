@@ -155,10 +155,7 @@ class AI_cog(commands.Cog):
     @commands.command()
     async def chat(self, ctx, *args):
         arguments = " ".join(args)
-        resFunctions = await self.functions(ctx, arguments)
-        if resFunctions:
-            return
-        
+
         messageRes = await ctx.send("Pensando...")
         res = self.response(ctx, arguments)
         first = True
